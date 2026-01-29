@@ -13,20 +13,29 @@ import re
 from pathlib import Path
 from html import unescape
 from datetime import datetime
+import json
 
 
 class EMLToTextConverter:
     """EML 파일을 읽기 쉬운 텍스트로 변환하는 클래스"""
 
-    def __init__(self, input_dir, output_dir):
+    def __init__(self, input_dir, output_dir, merged_dir=None):
         """
         Args:
             input_dir: EML 파일이 있는 디렉토리 경로
             output_dir: 변환된 TXT 파일을 저장할 디렉토리 경로
+            merged_dir: 병합된 TXT 파일을 저장할 디렉토리 경로
         """
         self.input_dir = Path(input_dir)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        self.merged_dir = Path(merged_dir) if merged_dir else None
+        if self.merged_dir:
+            self.merged_dir.mkdir(parents=True, exist_ok=True)
+            self.log_file = self.merged_dir / "processing_log.json"
+        else:
+            self.log_file = None
 
     def html_to_text(self, html_content):
         """HTML 내용을 텍스트로 변환"""
@@ -233,19 +242,155 @@ class EMLToTextConverter:
         print()
         print(f"[완료] 성공: {success_count}개, 실패: {fail_count}개")
 
+    def load_processing_log(self):
+        """처리 로그 파일 로드"""
+        if not self.log_file or not self.log_file.exists():
+            return {"processed_files": [], "merged_batches": []}
+
+        try:
+            with open(self.log_file, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except:
+            return {"processed_files": [], "merged_batches": []}
+
+    def save_processing_log(self, log_data):
+        """처리 로그 파일 저장"""
+        if not self.log_file:
+            return
+
+        with open(self.log_file, 'w', encoding='utf-8') as f:
+            json.dump(log_data, f, ensure_ascii=False, indent=2)
+
+    def merge_txt_files(self, batch_size=100):
+        """변환된 TXT 파일들을 배치 단위로 병합"""
+        if not self.merged_dir:
+            print("[오류] 병합 디렉토리가 지정되지 않았습니다.")
+            return
+
+        print()
+        print("[시작] TXT 파일 병합 작업")
+        print(f"[병합] 배치 크기: {batch_size}개")
+        print(f"[출력] 디렉토리: {self.merged_dir}")
+        print()
+
+        # 로그 로드
+        log_data = self.load_processing_log()
+        processed_set = set(log_data.get("processed_files", []))
+
+        # 모든 TXT 파일 찾기
+        txt_files = sorted(self.output_dir.glob("*.txt"))
+
+        if not txt_files:
+            print(f"[오류] {self.output_dir}에 TXT 파일이 없습니다.")
+            return
+
+        print(f"[발견] {len(txt_files)}개의 TXT 파일을 찾았습니다.")
+
+        # 아직 처리하지 않은 파일만 필터링
+        unprocessed_files = [f for f in txt_files if f.name not in processed_set]
+
+        if not unprocessed_files:
+            print("[정보] 모든 파일이 이미 처리되었습니다.")
+            return
+
+        print(f"[처리] {len(unprocessed_files)}개의 새로운 파일을 병합합니다.")
+        print()
+
+        # 기존 배치 개수 확인
+        existing_batches = log_data.get("merged_batches", [])
+        batch_num = len(existing_batches) + 1
+
+        # 배치 단위로 파일 묶기
+        total_merged = 0
+        current_batch = []
+
+        for txt_file in unprocessed_files:
+            current_batch.append(txt_file)
+
+            if len(current_batch) == batch_size:
+                # 배치가 가득 차면 병합
+                merged_file = self.merged_dir / f"merged_{batch_num:03d}.txt"
+                self._merge_batch(current_batch, merged_file)
+
+                # 로그 업데이트
+                for f in current_batch:
+                    processed_set.add(f.name)
+
+                batch_info = {
+                    "batch_number": batch_num,
+                    "file_name": merged_file.name,
+                    "file_count": len(current_batch),
+                    "timestamp": datetime.now().isoformat()
+                }
+                existing_batches.append(batch_info)
+
+                total_merged += len(current_batch)
+                print(f"[완료] {merged_file.name} - {len(current_batch)}개 파일 병합")
+
+                # 다음 배치 준비
+                current_batch = []
+                batch_num += 1
+
+        # 남은 파일들 처리
+        if current_batch:
+            merged_file = self.merged_dir / f"merged_{batch_num:03d}.txt"
+            self._merge_batch(current_batch, merged_file)
+
+            for f in current_batch:
+                processed_set.add(f.name)
+
+            batch_info = {
+                "batch_number": batch_num,
+                "file_name": merged_file.name,
+                "file_count": len(current_batch),
+                "timestamp": datetime.now().isoformat()
+            }
+            existing_batches.append(batch_info)
+
+            total_merged += len(current_batch)
+            print(f"[완료] {merged_file.name} - {len(current_batch)}개 파일 병합")
+
+        # 로그 저장
+        log_data["processed_files"] = sorted(list(processed_set))
+        log_data["merged_batches"] = existing_batches
+        self.save_processing_log(log_data)
+
+        print()
+        print(f"[완료] 총 {total_merged}개 파일 병합 완료")
+        print(f"[통계] 전체 배치 수: {len(existing_batches)}개")
+
+    def _merge_batch(self, txt_files, output_file):
+        """파일 배치를 하나의 파일로 병합"""
+        with open(output_file, 'w', encoding='utf-8') as outf:
+            for i, txt_file in enumerate(txt_files):
+                try:
+                    with open(txt_file, 'r', encoding='utf-8') as inf:
+                        content = inf.read()
+
+                    outf.write(content)
+                    outf.write('\n\n')
+                    outf.write('*' * 80)
+                    outf.write('\n\n')
+
+                except Exception as e:
+                    outf.write(f"[오류] {txt_file.name} 읽기 실패: {str(e)}\n\n")
+                    outf.write('*' * 80)
+                    outf.write('\n\n')
+
 
 def main():
     """메인 함수"""
     import argparse
 
     parser = argparse.ArgumentParser(
-        description='EML 파일을 텍스트로 변환하여 용어 추출을 준비합니다.',
+        description='EML 파일을 텍스트로 변환하고 병합하여 용어 추출을 준비합니다.',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 사용 예시:
   python eml_to_txt.py
-  python eml_to_txt.py -i D:\\mail\\messages -o D:\\mail\\converted
-  python eml_to_txt.py --input /path/to/eml --output /path/to/txt
+  python eml_to_txt.py -i D:\\mail\\messages -o D:\\mail\\converted -m D:\\mail\\merged
+  python eml_to_txt.py --input /path/to/eml --output /path/to/txt --merged /path/to/merged
+  python eml_to_txt.py --merge-only -b 50  (병합만 수행, 50개씩 묶기)
         """
     )
 
@@ -261,13 +406,36 @@ def main():
         help='변환된 TXT 파일을 저장할 디렉토리 (기본값: D:\\mail\\converted_txt)'
     )
 
+    parser.add_argument(
+        '-m', '--merged',
+        default=r'D:\mail\merged_txt',
+        help='병합된 TXT 파일을 저장할 디렉토리 (기본값: D:\\mail\\merged_txt)'
+    )
+
+    parser.add_argument(
+        '-b', '--batch-size',
+        type=int,
+        default=100,
+        help='병합할 파일 개수 (기본값: 100)'
+    )
+
+    parser.add_argument(
+        '--merge-only',
+        action='store_true',
+        help='변환 없이 병합만 수행'
+    )
+
     args = parser.parse_args()
 
-    print("[시작] EML -> TXT 변환 시작")
-    print()
+    converter = EMLToTextConverter(args.input, args.output, args.merged)
 
-    converter = EMLToTextConverter(args.input, args.output)
-    converter.convert_all()
+    if not args.merge_only:
+        print("[시작] EML -> TXT 변환 시작")
+        print()
+        converter.convert_all()
+
+    print("[시작] TXT 파일 병합 시작")
+    converter.merge_txt_files(batch_size=args.batch_size)
 
 
 if __name__ == "__main__":
