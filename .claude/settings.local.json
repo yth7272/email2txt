@@ -5,7 +5,8 @@
       "Bash(then echo \"Directory exists\")",
       "Bash(else echo \"Directory does not exist\")",
       "Bash(fi)",
-      "Bash(python:*)"
+      "Bash(python:*)",
+      "Bash(dir:*)"
     ]
   }
 }
